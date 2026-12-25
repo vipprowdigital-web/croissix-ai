@@ -18,6 +18,11 @@ import {
 import { useSelector } from "react-redux";
 import { RootState } from "@/redux/store";
 import { getAuthHeader } from "@/lib/token";
+import { useQueryClient } from "@tanstack/react-query";
+import { BusinessContext, fetchBusinessContext } from "@/lib/businessContext";
+import {
+  DateFilter, DatePreset, dateBounds, groupByMonth, monthKey, monthLabel,
+} from "@/lib/reviewDates";
 
 /* ══════════════════════════════════════════════════════════
    TYPES
@@ -32,6 +37,7 @@ interface GoogleReview {
 interface Review {
   name: string; id: string; author: string; initials: string;
   rating: number; date: string; text: string; replied: boolean;
+  createdAt: string; updatedAt: string;
   reply?: string; helpful: number;
   sentiment: "positive" | "neutral" | "negative"; flagged: boolean;
 }
@@ -57,6 +63,7 @@ const normalise = (g: GoogleReview): Review => {
     date: new Date(g.createTime).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }),
     text: g.comment ?? "", replied: !!g.reviewReply, reply: g.reviewReply?.comment,
     helpful: 0, sentiment: toSentiment(rating), flagged: false,
+    createdAt: g.createTime, updatedAt: g.updateTime,
   };
 };
 
@@ -486,6 +493,29 @@ function StatCard({ label, value, sub, icon, color, isDark }: {
   );
 }
 
+/* Details of the active GMB profile, for AI replies. If Google can't be
+   reached, only the linked profile's name is sent. */
+function useBusinessContext() {
+  const queryClient = useQueryClient();
+
+  return useCallback(async (
+    user?: { googleLocationId?: string; googleLocationName?: string },
+  ): Promise<BusinessContext> => {
+    const locationId = user?.googleLocationId;
+    const fallback = { businessName: user?.googleLocationName };
+    if (!locationId) return fallback;
+    try {
+      return await queryClient.fetchQuery({
+        queryKey: ["business-context", locationId],
+        queryFn: () => fetchBusinessContext(locationId),
+        staleTime: 10 * 60 * 1000,
+      });
+    } catch {
+      return fallback;
+    }
+  }, [queryClient]);
+}
+
 /* ══════════════════════════════════════════════════════════
    REPLY COMPOSER
 ══════════════════════════════════════════════════════════ */
@@ -501,15 +531,17 @@ function ReplyComposer({ review, isDark, onSend, onClose }: {
   const MAX = 4096;
   const taRef = useRef<HTMLTextAreaElement>(null);
   const { data: user } = useUser();
+  const getBusinessContext = useBusinessContext();
 
   const generateAI = async (tone?: string) => {
     try {
       setGenerating(true); setApiError("");
+      const business = await getBusinessContext(user);
       const res = await fetch("/api/ai/reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ review: review.text ?? "", rating: review.rating,
-          reviewerName: review.author, businessName: user?.googleLocationName, businessCategory: user?.businessCategory || user?.googleLocationCategory, businessLocation: [user?.city, user?.state].filter(Boolean).join(", "), tone: tone || "Professional" }),
+          reviewerName: review.author, ...business, tone: tone || "Professional" }),
       });
       const json = await res.json();
       if (!json.success) throw new Error(json.error || "AI generation failed");
@@ -678,6 +710,51 @@ function ReviewCard({ review, isDark, onReply, onFlag, onHelpful }: {
   );
 }
 
+const DATE_PRESETS: [DatePreset, string][] = [
+  ["all", "All time"], ["7d", "Last 7 days"], ["30d", "Last 30 days"],
+  ["month", "By month"], ["custom", "Custom range"],
+];
+
+function DateFilterBar({ value, onChange, grouped, onToggleGrouped, isDark }: {
+  value: DateFilter; onChange: (v: DateFilter) => void;
+  grouped: boolean; onToggleGrouped: () => void; isDark: boolean;
+}) {
+  const idle = isDark ? "bg-white/[0.07] text-slate-400" : "bg-white text-slate-500 border border-slate-200";
+  const input = `h-8 px-2.5 rounded-xl text-[12px] outline-none border
+    ${isDark ? "bg-[#131c2d] border-white/[0.08] text-white [color-scheme:dark]" : "bg-white border-slate-200 text-slate-700"}`;
+  const chip = (active: boolean) =>
+    `h-8 px-3 rounded-xl text-[12px] font-semibold whitespace-nowrap shrink-0 transition-all active:scale-95 ${active ? "bg-blue-500 text-white" : idle}`;
+
+  return (
+    <div className="flex flex-col gap-2 mb-4">
+      <div className="flex flex-wrap gap-1.5">
+        {DATE_PRESETS.map(([id, label]) => (
+          <button key={id} onClick={() => onChange({ ...value, preset: id })} className={chip(value.preset === id)}>
+            {label}
+          </button>
+        ))}
+        <button onClick={onToggleGrouped} aria-pressed={grouped} className={`${chip(grouped)} ml-auto`}>
+          Group by month
+        </button>
+      </div>
+      {value.preset === "month" && (
+        <input type="month" aria-label="Month" value={value.month} max={monthKey(new Date())}
+          onChange={e => onChange({ ...value, month: e.target.value })} className={`${input} self-start`} />
+      )}
+      {value.preset === "custom" && (
+        <div className={`flex flex-wrap items-center gap-2 text-[12px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>
+          From
+          <input type="date" aria-label="From date" value={value.from} max={value.to || undefined}
+            onChange={e => onChange({ ...value, from: e.target.value })} className={input} />
+          to
+          <input type="date" aria-label="To date" value={value.to} min={value.from || undefined}
+            onChange={e => onChange({ ...value, to: e.target.value })} className={input} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ReviewSkeleton({ isDark }: { isDark: boolean }) {
   return (
     <div className={`rounded-2xl border p-4 ${isDark ? "bg-[#131c2d] border-white/[0.06]" : "bg-white border-black/[0.05]"}`}>
@@ -706,6 +783,7 @@ export default function GoogleReviewsPage() {
   const isDark = mounted && resolvedTheme === "dark";
 
   const { data: user, isLoading: userLoading } = useUser();
+  const getBusinessContext = useBusinessContext();
 
   const [reviews, setReviews] = useState<Review[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -716,30 +794,41 @@ export default function GoogleReviewsPage() {
   const [sort, setSort] = useState<SortType>("newest");
   const [search, setSearch] = useState("");
   const [showSort, setShowSort] = useState(false);
-  const [nextToken, setNextToken] = useState<string | null>(null);
+  // The token remembers its location, so it is never used for another profile
+  const [nextPage, setNextPage] = useState<{ location: string; token: string } | null>(null);
+  const [dateFilter, setDateFilter] = useState<DateFilter>(
+    () => ({ preset: "all", month: monthKey(new Date()), from: "", to: "" }),
+  );
+  const [grouped, setGrouped] = useState(false);
+  const locationRef = useRef<string | undefined>(undefined);
+  locationRef.current = user?.googleLocationId;
 
   const [aiItems, setAiItems] = useState<AIItem[]>([]);
   const [showAIModal, setShowAIModal] = useState(false);
   const [aiComplete, setAiComplete] = useState(false);
 
+  const nextToken = nextPage && nextPage.location === user?.googleLocationId ? nextPage.token : null;
   const hasMore = !!nextToken;
   const googleStats = useSelector((state: RootState) => state.google.stats);
   const totalReviewsFromAnalytics = googleStats?.totalReviews ?? totalCount;
 
   const fetchReviews = useCallback(async (tokenParam?: string, append = false) => {
-    if (!user?.googleLocationId) return;
+    const location = user?.googleLocationId;
+    if (!location) return;
     append ? setLoadingMore(true) : setFetching(true);
-    if (!append) setFetchErr("");
+    setFetchErr("");
+    if (!append) setNextPage(null);
     try {
       const token = localStorage.getItem("accessToken");
       let url = `/api/google/reviews?location=accounts/me/locations/${user.googleLocationId}`;
       if (tokenParam) url += `&pageToken=${tokenParam}`;
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
       const json = await res.json();
+      if (locationRef.current !== location) return; // profile was switched
       if (!json.success) throw new Error(json.error ?? "Failed");
       const mapped = json.reviews.map(normalise);
       setReviews(prev => append ? [...prev, ...mapped] : mapped);
-      setNextToken(json.nextPageToken);
+      setNextPage(json.nextPageToken ? { location, token: json.nextPageToken } : null);
       setTotalCount(json.totalReviewCount || 0);
     } catch (e: any) { setFetchErr(e.message ?? "Error"); }
     finally { append ? setLoadingMore(false) : setFetching(false); }
@@ -748,7 +837,21 @@ export default function GoogleReviewsPage() {
   useEffect(() => { fetchReviews(); }, [fetchReviews]);
 
   const loadMore = () => { if (!loadingMore && nextToken) fetchReviews(nextToken, true); };
-  const refresh = () => { setNextToken(null); fetchReviews(); };
+  const refresh = () => { fetchReviews(); };
+
+  /* A date filter or month grouping is only right with every matching review,
+     so keep loading pages. Google returns the most recently updated first:
+     once a page reaches past the start date, nothing older can match. */
+  const [rangeStart, rangeEnd] = dateBounds(dateFilter);
+  const badRange = rangeStart > rangeEnd;
+  const oldestUpdate = reviews.length ? Date.parse(reviews[reviews.length - 1].updatedAt) : Infinity;
+  const needsMore = hasMore && !badRange
+    && (dateFilter.preset !== "all" || grouped)
+    && (grouped && dateFilter.preset === "all" ? true : oldestUpdate >= rangeStart);
+
+  useEffect(() => {
+    if (needsMore && !fetching && !loadingMore && !fetchErr) loadMore();
+  }, [needsMore, fetching, loadingMore, fetchErr, nextToken]);
 
   const postReply = async (reviewName: string, comment: string) => {
     const authHeader = getAuthHeader();
@@ -764,10 +867,11 @@ export default function GoogleReviewsPage() {
   };
 
   const bulkAI = async () => {
-    const unreplied = reviews.filter(r => !r.replied);
+    const unreplied = periodReviews.filter(r => !r.replied);
     if (unreplied.length === 0) return;
     const initial: AIItem[] = unreplied.map(r => ({ reviewId: r.id, author: r.author, rating: r.rating, text: r.text, status: "pending" }));
     setAiItems(initial); setAiComplete(false); setShowAIModal(true);
+    const business = await getBusinessContext(user);
 
     for (let i = 0; i < unreplied.length; i++) {
       const r = unreplied[i];
@@ -778,7 +882,7 @@ export default function GoogleReviewsPage() {
         setAiItems(prev => prev.map(item => item.reviewId === r.id ? { ...item, status: "writing" } : item));
         const aiRes = await fetch("/api/ai/reply", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ review: r.text ?? "", rating: r.rating, reviewerName: r.author, businessName: user?.googleLocationName, businessCategory: user?.businessCategory || user?.googleLocationCategory, businessLocation: [user?.city, user?.state].filter(Boolean).join(", "), tone: "Professional" }),
+          body: JSON.stringify({ review: r.text ?? "", rating: r.rating, reviewerName: r.author, ...business, tone: "Professional" }),
         });
         const aiJson = await aiRes.json();
         if (!aiJson.success) throw new Error(aiJson.error ?? "AI failed");
@@ -800,14 +904,19 @@ export default function GoogleReviewsPage() {
   const handleFlag = (id: string) => setReviews(prev => prev.map(r => r.id === id ? { ...r, flagged: !r.flagged } : r));
   const handleHelpful = (id: string) => setReviews(prev => prev.map(r => r.id === id ? { ...r, helpful: r.helpful + 1 } : r));
 
-  const loaded = reviews.length;
-  const avg = loaded ? (reviews.reduce((s, r) => s + r.rating, 0) / loaded).toFixed(1) : "—";
-  const replied = reviews.filter(r => r.replied).length;
-  const positive = reviews.filter(r => r.sentiment === "positive").length;
-  const unreplied = reviews.filter(r => !r.replied).length;
-  const ratingDist = [5, 4, 3, 2, 1].map(star => ({ star, count: reviews.filter(r => r.rating === star).length }));
+  // Stats, the list and bulk reply all follow the selected dates
+  const periodReviews = reviews.filter(r => {
+    const t = Date.parse(r.createdAt);
+    return t >= rangeStart && t <= rangeEnd;
+  });
+  const loaded = periodReviews.length;
+  const avg = loaded ? (periodReviews.reduce((s, r) => s + r.rating, 0) / loaded).toFixed(1) : "—";
+  const replied = periodReviews.filter(r => r.replied).length;
+  const positive = periodReviews.filter(r => r.sentiment === "positive").length;
+  const unreplied = periodReviews.filter(r => !r.replied).length;
+  const ratingDist = [5, 4, 3, 2, 1].map(star => ({ star, count: periodReviews.filter(r => r.rating === star).length }));
 
-  const visible = reviews
+  const visible = periodReviews
     .filter(r => {
       if (filter === "replied") return r.replied;
       if (filter === "unreplied") return !r.replied;
@@ -819,8 +928,13 @@ export default function GoogleReviewsPage() {
     .sort((a, b) => {
       if (sort === "rating_high") return b.rating - a.rating;
       if (sort === "rating_low") return a.rating - b.rating;
-      return 0;
+      const newestFirst = Date.parse(b.createdAt) - Date.parse(a.createdAt);
+      return sort === "oldest" ? -newestFirst : newestFirst;
     });
+  // Month headings stay in date order, so rating sorts apply within a month
+  const groups = grouped
+    ? groupByMonth(visible).sort((a, b) => sort === "oldest" ? a.key.localeCompare(b.key) : b.key.localeCompare(a.key))
+    : [{ key: "", items: visible }];
 
   const SORT_LABELS: Record<SortType, string> = { newest: "Newest", oldest: "Oldest", rating_high: "Rating ↑", rating_low: "Rating ↓" };
   const isInitialLoad = userLoading || (fetching && reviews.length === 0);
@@ -904,10 +1018,21 @@ export default function GoogleReviewsPage() {
 
       {!isInitialLoad && reviews.length > 0 && (
         <>
+          <DateFilterBar value={dateFilter} onChange={setDateFilter} isDark={isDark}
+            grouped={grouped} onToggleGrouped={() => setGrouped(v => !v)} />
+          {badRange && (
+            <p className="text-[12px] font-medium text-red-400 mb-4">The start date is after the end date.</p>
+          )}
+          {needsMore && !fetchErr && (
+            <p role="status" className="flex items-center gap-1.5 text-[12px] text-blue-500 mb-4">
+              <RefreshCw size={12} className="animate-spin" /> Loading older reviews… numbers below may still change.
+            </p>
+          )}
+
           {/* stat grid: 2-col mobile → 4-col desktop */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-            <StatCard label="Avg Rating"     value={avg}    sub={`${totalReviewsFromAnalytics} total reviews`}  icon={<Star size={14} />}        color="#FBBF24" isDark={isDark} />
-            <StatCard label="Response Rate"  value={`${Math.round((replied / loaded) * 100)}%`} sub={`${replied} of ${loaded} replied`} icon={<MessageSquare size={14} />} color="#3b82f6" isDark={isDark} />
+            <StatCard label="Avg Rating"     value={avg}    sub={dateFilter.preset === "all" ? `${totalReviewsFromAnalytics} total reviews` : `${loaded} in selected dates`}  icon={<Star size={14} />}        color="#FBBF24" isDark={isDark} />
+            <StatCard label="Response Rate"  value={loaded ? `${Math.round((replied / loaded) * 100)}%` : "—"} sub={`${replied} of ${loaded} replied`} icon={<MessageSquare size={14} />} color="#3b82f6" isDark={isDark} />
             <StatCard label="Positive"       value={positive} sub="4–5 star reviews"            icon={<TrendingUp size={14} />}   color="#22c55e" isDark={isDark} />
             <StatCard label="Needs Reply"    value={unreplied} sub="awaiting response"          icon={<Clock size={14} />}        color="#f97316" isDark={isDark} />
           </div>
@@ -923,7 +1048,9 @@ export default function GoogleReviewsPage() {
                     Rating Breakdown
                   </span>
                   <span className={`ml-2 text-[10px] ${isDark ? "text-slate-600" : "text-slate-400"}`}>
-                    ({loaded} of {totalReviewsFromAnalytics} loaded)
+                    {dateFilter.preset === "all"
+                      ? `(${loaded} of ${totalReviewsFromAnalytics} loaded)`
+                      : `(${loaded} in selected dates)`}
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
@@ -948,8 +1075,8 @@ export default function GoogleReviewsPage() {
             {/* AI button + search stacked */}
             <div className="flex flex-col gap-3">
               {unreplied > 0 && (
-                <button onClick={bulkAI}
-                  className="w-full h-14 rounded-[14px] flex items-center justify-center gap-2.5 text-[13.5px] font-bold text-white transition-all active:scale-[0.97] relative overflow-hidden"
+                <button onClick={bulkAI} disabled={needsMore}
+                  className="disabled:opacity-50 w-full h-14 rounded-[14px] flex items-center justify-center gap-2.5 text-[13.5px] font-bold text-white transition-all active:scale-[0.97] relative overflow-hidden"
                   style={{ background: "linear-gradient(135deg,#1d4ed8,#3b82f6,#60a5fa)", boxShadow: "0 6px 20px rgba(37,99,235,0.42)" }}>
                   <div className="absolute inset-0 pointer-events-none"
                     style={{ background: "linear-gradient(90deg,transparent 0%,rgba(255,255,255,0.12) 50%,transparent 100%)",
@@ -1025,10 +1152,24 @@ export default function GoogleReviewsPage() {
               <p className={`text-[13px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>No reviews match your filter</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-start">
-              {visible.map(r => (
-                <ReviewCard key={r.id} review={r} isDark={isDark}
-                  onReply={postReply} onFlag={handleFlag} onHelpful={handleHelpful} />
+            <div className="flex flex-col gap-5">
+              {groups.map(group => (
+                <section key={group.key || "all"}>
+                  {group.key && (
+                    <div className="flex items-baseline gap-2 mb-2">
+                      <h2 className={`text-[14px] font-bold ${isDark ? "text-white" : "text-slate-900"}`}>{monthLabel(group.key)}</h2>
+                      <span className={`text-[11px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>
+                        {group.items.length} {group.items.length === 1 ? "review" : "reviews"} · {(group.items.reduce((s, r) => s + r.rating, 0) / group.items.length).toFixed(1)}★ avg
+                      </span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-start">
+                    {group.items.map(r => (
+                      <ReviewCard key={r.id} review={r} isDark={isDark}
+                        onReply={postReply} onFlag={handleFlag} onHelpful={handleHelpful} />
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
           )}

@@ -66,6 +66,12 @@ import {
   Zap,
   Share2,
 } from "lucide-react";
+import {
+  buildReport,
+  downloadWordReport,
+  openPdfReport,
+  totalInteractions,
+} from "@/lib/analyticsReport";
 
 /* ══════════════════════════════════════════════════════════
    TYPES
@@ -268,6 +274,7 @@ function AnimatedNumber({
     if (suffix === "K") return (v / 1_000).toFixed(1) + "K";
     if (suffix === "%") return Math.round(v) + "%";
     if (suffix === "★") return v.toFixed(1) + " ★";
+    if (str.includes(".")) return v.toFixed(1);
     return String(Math.round(v));
   });
 
@@ -384,7 +391,7 @@ function StatCard({
       variants={staggerItem}
       whileHover={{ y: -2, transition: { duration: 0.18 } }}
       whileTap={{ scale: 0.97 }}
-      className={`rounded-2xl p-4 border flex flex-col gap-2 relative overflow-hidden
+      className={`min-w-0 rounded-2xl p-4 border flex flex-col gap-2 relative overflow-hidden
         ${isDark ? "bg-[#131c2d] border-white/[0.06]" : "bg-white border-black/[0.05] shadow-sm"}`}
     >
       <motion.div
@@ -395,12 +402,12 @@ function StatCard({
       />
       <div className="flex items-center justify-between">
         <span
-          className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? "text-slate-500" : "text-slate-400"}`}
+          className={`min-w-0 text-[10px] font-bold uppercase tracking-wide ${isDark ? "text-slate-500" : "text-slate-400"}`}
         >
           {label}
         </span>
         <motion.span
-          className="p-2 rounded-xl"
+          className="shrink-0 p-2 rounded-xl"
           style={{ background: `${color}18` }}
           whileHover={{ rotate: 12, scale: 1.1 }}
         >
@@ -462,14 +469,14 @@ function ChartCard({
       initial="hidden"
       whileInView="show"
       viewport={{ once: true, margin: "-20px" }}
-      className={`rounded-2xl border overflow-hidden
+      className={`min-w-0 rounded-2xl border overflow-hidden
         ${isDark ? "bg-[#131c2d] border-white/[0.06]" : "bg-white border-black/[0.05] shadow-sm"}`}
     >
       <div
         className={`flex items-start justify-between px-4 pt-4 pb-3 border-b
         ${isDark ? "border-white/[0.05]" : "border-slate-100"}`}
       >
-        <div>
+        <div className="min-w-0">
           <p
             className={`text-sm font-bold ${isDark ? "text-white" : "text-slate-900"}`}
           >
@@ -483,7 +490,7 @@ function ChartCard({
             </p>
           )}
         </div>
-        {action}
+        {action && <div className="shrink-0 ml-2">{action}</div>}
       </div>
       <div className="p-4">{children}</div>
     </motion.div>
@@ -542,7 +549,7 @@ function PageSkeleton({ isDark }: { isDark: boolean }) {
       {/* stat grid: 2-col mobile, 3-col desktop */}
       <motion.div
         variants={fadeUp}
-        className="grid grid-cols-2 md:grid-cols-3 gap-3"
+        className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3"
       >
         {[...Array(6)].map((_, i) => (
           <div
@@ -554,7 +561,7 @@ function PageSkeleton({ isDark }: { isDark: boolean }) {
           </div>
         ))}
       </motion.div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,420px),1fr))] gap-4">
         {[0, 1, 2, 3].map((i) => (
           <motion.div
             key={i}
@@ -777,7 +784,8 @@ function downloadCSV(data: AnalysisData, range: RangeKey) {
   rows.push(["=== SUMMARY ===", ""]);
   rows.push(["Metric", "Value"]);
   const s = data.summary;
-  rows.push(["Total Impressions", String(s.totalImpressions)]);
+  rows.push(["Profile Views", String(s.totalImpressions)]);
+  rows.push(["Interactions", String(totalInteractions(s))]);
   rows.push(["Total Calls", String(s.totalCalls)]);
   rows.push(["Website Clicks", String(s.totalWebsite)]);
   rows.push(["Direction Requests", String(s.totalDirections)]);
@@ -786,7 +794,7 @@ function downloadCSV(data: AnalysisData, range: RangeKey) {
   rows.push(["Avg Rating", String(s.avgRating)]);
   rows.push(["Reply Rate %", String(s.replyRate)]);
   rows.push(["", ""]);
-  rows.push(["=== DAILY IMPRESSIONS ===", "", ""]);
+  rows.push(["=== DAILY PROFILE VIEWS ===", "", ""]);
   rows.push(["Date", "Desktop", "Mobile"]);
   for (const d of data.charts.impressionsByDay)
     rows.push([d.date, String(d.desktop), String(d.mobile)]);
@@ -808,31 +816,6 @@ function downloadCSV(data: AnalysisData, range: RangeKey) {
   a.download = `google-analysis-${range}-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   URL.revokeObjectURL(url);
-}
-
-function downloadReport(
-  data: AnalysisData,
-  range: RangeKey,
-  locationName: string,
-) {
-  const s = data.summary;
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>Google Business Report – ${locationName}</title>
-<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:800px;margin:0 auto;padding:32px;color:#0f172a}h1{font-size:22px;font-weight:900;letter-spacing:-0.04em;margin-bottom:4px}h2{font-size:15px;font-weight:800;margin:24px 0 10px;border-bottom:2px solid #e2e8f0;padding-bottom:6px}p.sub{color:#64748b;font-size:13px;margin:0 0 20px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}.card{background:#f8fafc;border-radius:12px;padding:16px;border:1px solid #e2e8f0}.card .val{font-size:26px;font-weight:900;letter-spacing:-0.04em;color:#1e293b}.card .lbl{font-size:10px;text-transform:uppercase;letter-spacing:0.08em;color:#94a3b8;font-weight:700}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#f1f5f9;padding:8px 10px;text-align:left;font-weight:700;font-size:10px;text-transform:uppercase;color:#64748b}td{padding:7px 10px;border-bottom:1px solid #f1f5f9}tr:last-child td{border-bottom:none}.badge{display:inline-flex;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700}.green{background:#dcfce7;color:#16a34a}.red{background:#fee2e2;color:#dc2626}.footer{margin-top:32px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8}@media print{body{padding:20px}.no-print{display:none}}</style></head>
-<body><h1>Google Business Report</h1><p class="sub">${locationName} · Last ${range} · Generated ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}</p>
-<h2>Performance Summary</h2><div class="grid">
-<div class="card"><div class="lbl">Impressions</div><div class="val">${fmt(s.totalImpressions)}</div></div>
-<div class="card"><div class="lbl">Calls</div><div class="val">${fmt(s.totalCalls)}</div></div>
-<div class="card"><div class="lbl">Website Clicks</div><div class="val">${fmt(s.totalWebsite)}</div></div>
-<div class="card"><div class="lbl">Directions</div><div class="val">${fmt(s.totalDirections)}</div></div>
-<div class="card"><div class="lbl">Avg Rating</div><div class="val">${s.avgRating} ⭐</div></div>
-<div class="card"><div class="lbl">Reply Rate</div><div class="val">${s.replyRate}%</div></div></div>
-<div class="footer">Generated by Google Business Analytics · ${new Date().toISOString()}</div></body></html>`;
-  const w = window.open("", "_blank");
-  if (w) {
-    w.document.write(html);
-    w.document.close();
-    setTimeout(() => w.print(), 500);
-  }
 }
 
 /* ══════════════════════════════════════════════════════════
@@ -1000,8 +983,8 @@ export default function GoogleAnalysisPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: [0.25, 0.46, 0.45, 0.94] }}
       >
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <motion.div
               className="flex items-center gap-2 mb-0.5"
               initial={{ opacity: 0, x: -12 }}
@@ -1010,7 +993,7 @@ export default function GoogleAnalysisPage() {
             >
               <GoogleLogo size={16} />
               <h1
-                className={`text-[18px] font-black ${isDark ? "text-white" : "text-slate-900"}`}
+                className={`whitespace-nowrap text-[16px] sm:text-[18px] font-black ${isDark ? "text-white" : "text-slate-900"}`}
               >
                 Google Analytics
               </h1>
@@ -1037,7 +1020,7 @@ export default function GoogleAnalysisPage() {
                 className={isDark ? "text-slate-600" : "text-slate-400"}
               />
               <span
-                className={`text-[12px] ${isDark ? "text-slate-500" : "text-slate-500"}`}
+                className={`truncate text-[12px] ${isDark ? "text-slate-500" : "text-slate-500"}`}
               >
                 {locationName}
               </span>
@@ -1045,7 +1028,7 @@ export default function GoogleAnalysisPage() {
           </div>
 
           <motion.div
-            className="flex items-center gap-2"
+            className="flex shrink-0 items-center gap-2"
             initial={{ opacity: 0, x: 12 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ delay: 0.15, duration: 0.38 }}
@@ -1114,7 +1097,9 @@ export default function GoogleAnalysisPage() {
                     />
                     <motion.button
                       onClick={() => {
-                        downloadReport(data, range, locationName);
+                        openPdfReport(
+                          buildReport(data, parseInt(range), locationName),
+                        );
                         setShowDl(false);
                       }}
                       whileHover={{ x: 2 }}
@@ -1123,6 +1108,27 @@ export default function GoogleAnalysisPage() {
                         ${isDark ? "text-slate-300 hover:bg-white/[0.06]" : "text-slate-700 hover:bg-slate-50"}`}
                     >
                       <Download size={13} className="text-purple-500" /> PDF
+                      Report
+                    </motion.button>
+                    <div
+                      className={`h-px mx-3 ${isDark ? "bg-white/[0.06]" : "bg-slate-100"}`}
+                    />
+                    <motion.button
+                      onClick={() => {
+                        downloadWordReport(
+                          buildReport(data, parseInt(range), locationName),
+                          `google-report-${range}-${new Date().toISOString().slice(0, 10)}.docx`,
+                        ).catch(() =>
+                          alert("Could not create the Word report."),
+                        );
+                        setShowDl(false);
+                      }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.97 }}
+                      className={`w-full flex items-center gap-2.5 px-4 py-3 text-[13px] transition-colors
+                        ${isDark ? "text-slate-300 hover:bg-white/[0.06]" : "text-slate-700 hover:bg-slate-50"}`}
+                    >
+                      <FileText size={13} className="text-sky-600" /> Word
                       Report
                     </motion.button>
                   </motion.div>
@@ -1264,14 +1270,21 @@ export default function GoogleAnalysisPage() {
 
             {/* ── STAT GRID: 2-col mobile → 3-col desktop ── */}
             <motion.div
-              className="grid grid-cols-2 md:grid-cols-6 gap-3"
+              className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3"
               variants={staggerContainer}
             >
               <StatCard
-                label="Impressions"
+                label="Profile Views"
                 value={s.totalImpressions}
                 icon={<Eye size={14} />}
                 color="#3b82f6"
+                isDark={isDark}
+              />
+              <StatCard
+                label="Interactions"
+                value={totalInteractions(s)}
+                icon={<Activity size={14} />}
+                color="#6366f1"
                 isDark={isDark}
               />
               <StatCard
@@ -1314,10 +1327,10 @@ export default function GoogleAnalysisPage() {
             </motion.div>
 
             {/* ── CHARTS: stacked mobile → 2-col desktop ── */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,420px),1fr))] gap-4">
               {/* Impressions Chart */}
               <ChartCard
-                title="Impressions Over Time"
+                title="Profile Views Over Time"
                 subtitle={`Desktop + Mobile · ${range}`}
                 isDark={isDark}
                 action={
@@ -1583,12 +1596,12 @@ export default function GoogleAnalysisPage() {
               {/* Impression Source Pie */}
               {pieData.length > 0 && (
                 <ChartCard
-                  title="Impression Sources"
+                  title="Profile View Sources"
                   subtitle="Where customers found you"
                   isDark={isDark}
                 >
-                  <div className="flex items-center gap-4">
-                    <div className="flex-1">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex-1 min-w-[180px]">
                       <ResponsiveContainer width="100%" height={160}>
                         <PieChart>
                           <Pie
@@ -1655,7 +1668,7 @@ export default function GoogleAnalysisPage() {
                   </div>
 
                   <motion.div
-                    className={`grid grid-cols-2 gap-2 mt-3 pt-3 border-t ${isDark ? "border-white/[0.05]" : "border-slate-100"}`}
+                    className={`grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2 mt-3 pt-3 border-t ${isDark ? "border-white/[0.05]" : "border-slate-100"}`}
                     variants={staggerContainer}
                     initial="hidden"
                     whileInView="show"
@@ -1803,7 +1816,7 @@ export default function GoogleAnalysisPage() {
                         <p
                           className={`text-[10px] mt-0.5 ${isDark ? "text-slate-600" : "text-slate-400"}`}
                         >
-                          {pct(row.value, row.pctOf)} of impressions
+                          {pct(row.value, row.pctOf)} of profile views
                         </p>
                       </div>
                     </motion.div>
@@ -1882,7 +1895,7 @@ export default function GoogleAnalysisPage() {
                     Recent Reviews
                   </motion.p>
                   {/* 1-col mobile, 2-col on desktop */}
-                  <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))] gap-2.5">
                     {data.recentReviews.map((r, i) => (
                       <ReviewCard
                         key={i}

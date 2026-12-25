@@ -15,7 +15,6 @@
 
 import { google } from "googleapis";
 import User from "../models/user.model.js";
-import Business from "../models/business.model.js";
 import Subscription from "../models/subscription.model.js";
 import AutoReply from "../models/autoReply.model.js";
 import { generateReviewReply } from "../services/reviewReplyAi.js";
@@ -113,6 +112,39 @@ const listReviews = async (client, userId, locationId) => {
   }
   if (lastError) throw lastError;
   return [];
+};
+
+const profileCache = new Map(); // locationId -> { at, value }
+const PROFILE_TTL = 60 * MIN;
+
+// Name, category and city of the GMB profile being replied to. Account-level
+// business details are not used: one account can have several profiles.
+const getBusinessContext = async (client, locationId, locationName) => {
+  const cached = profileCache.get(locationId);
+  if (cached && Date.now() - cached.at < PROFILE_TTL) return cached.value;
+
+  try {
+    const { title, categories, storefrontAddress } = await gFetch(
+      client,
+      `https://mybusinessbusinessinformation.googleapis.com/v1/locations/${locationId}?readMask=title,categories,storefrontAddress`,
+    );
+    const value = {
+      businessName: title || locationName,
+      businessCategory: categories?.primaryCategory?.displayName,
+      businessLocation: [
+        storefrontAddress?.locality,
+        storefrontAddress?.administrativeArea,
+      ]
+        .filter(Boolean)
+        .join(", "),
+    };
+    profileCache.set(locationId, { at: Date.now(), value });
+    return value;
+  } catch (e) {
+    if (isAuthError(e)) throw e;
+    console.warn(`[auto-reply] profile ${locationId}:`, e.message);
+    return { businessName: locationName };
+  }
 };
 
 /* ── eligibility ────────────────────────────────────────────────── */
@@ -285,15 +317,16 @@ const processItem = async (item) => {
       return finish(item, { status: "skipped", error: "Already replied" });
     }
 
-    const business = await Business.findOne({ owner: user._id }).lean();
+    const business = await getBusinessContext(
+      client,
+      item.locationId,
+      item.locationName,
+    );
     const replyText = await generateReviewReply({
       review: item.comment || "",
       rating: item.rating,
       reviewerName: item.reviewerName,
-      businessName: item.locationName || business?.businessName,
-      businessLocation: [business?.city, business?.state]
-        .filter(Boolean)
-        .join(", "),
+      ...business,
       tone: user.autoReply.tone,
     });
 

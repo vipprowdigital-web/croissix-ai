@@ -92,6 +92,17 @@ export async function GET(req: Request) {
 
     const data = await res.json();
 
+    // Without this a Google error looks like "no more reviews"
+    if (!res.ok) {
+      return Response.json(
+        {
+          success: false,
+          error: data.error?.message || "Failed to fetch reviews",
+        },
+        { status: res.status },
+      );
+    }
+
     // console.log("FETCHED REVIEWS:", data.reviews?.length);
 
     return Response.json({
